@@ -15,19 +15,19 @@ class Tests(unittest.TestCase):
     def tearDown(self):self.t.cleanup()
     def test_check_only_and_no_replay(self):
         r=Runner(self.m,self.j,123,"Demo",P,self.g.path)
-        self.assertEqual(r.step(snap(900,1200),1200),"warming_up")
-        self.assertEqual(r.step(snap(900,1200),1200),"waiting")
-        self.assertEqual(r.step(snap(1200,1500),1500),"order checked; no order sent")
+        self.assertEqual(r.step(snap(3900,4200),4200),"warming_up")
+        self.assertEqual(r.step(snap(3900,4200),4200),"waiting")
+        self.assertEqual(r.step(snap(4200,4500),4500),"order checked; no order sent")
         self.assertTrue(r.ended);self.assertEqual(self.m.sent,0)
     def test_gate_epoch(self):
         r=Runner(self.m,self.j,123,"Demo",P,self.g.path)
         self.g.halt({});self.g.unlock({})
-        with self.assertRaises(ValueError):r.step(snap(900,1200),1200)
+        with self.assertRaises(ValueError):r.step(snap(3900,4200),4200)
         self.assertEqual(self.m.sent,0)
     def test_gap(self):
         r=Runner(self.m,self.j,123,"Demo",P,self.g.path)
-        r.step(snap(900,1200),1200)
-        with self.assertRaises(ValueError):r.step(snap(1500,1800),1800)
+        r.step(snap(3900,4200),4200)
+        with self.assertRaises(ValueError):r.step(snap(4500,4800),4800)
     def test_real_refusal(self):
         self.m.kind=2
         with self.assertRaises(ValueError):Runner(self.m,self.j,123,"Demo",P,self.g.path,True)
