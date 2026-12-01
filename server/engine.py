@@ -3,6 +3,7 @@ import copy, hmac, json, math, os, random, re, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from mt5_snapshot import read_snapshot
 
 DEFAULT = dict(name="示例：连续K线（非正式策略）", symbol="XAUUSD", timeframe="M5", entry_bars=2, exit_bars=1, units=1)
 PERIODS={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}
@@ -106,7 +107,10 @@ class Engine:
                     self.s["running"]=False;self.s["last_error"]=type(e).__name__;self.event("Engine error: paused")
                     try:self.persist()
                     except Exception:pass
-def handler(engine,token):
+def handler(engine,token,snapshot_path=None):
+    def combined(state):
+        state['mt5']=read_snapshot(snapshot_path)
+        return state
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a):pass
         def reply(self,status,obj):
@@ -119,7 +123,7 @@ def handler(engine,token):
             if self.path=="/healthz":return self.reply(200,{"status":"ok","mode":"paper-only"})
             if not self.auth():return self.reply(401,{"error":"unauthorized"})
             if self.path!="/api/state":return self.reply(404,{"error":"not found"})
-            return self.reply(200,engine.state())
+            return self.reply(200,combined(engine.state()))
         def do_POST(self):
             if not self.auth():return self.reply(401,{"error":"unauthorized"})
             if self.path not in ("/api/deploy","/api/start","/api/pause","/api/flatten"):return self.reply(404,{"error":"not found"})
@@ -132,7 +136,7 @@ def handler(engine,token):
                 result=engine.action(self.path.rsplit("/",1)[1],p)
             except (ValueError,TypeError,OverflowError) as e:return self.reply(400,{"error":str(e)})
             except Exception:return self.reply(503,{"error":"operation unavailable"})
-            return self.reply(200,result)
+            return self.reply(200,combined(result))
         def setup(self):
             super().setup();self.connection.settimeout(10)
     return Handler
@@ -142,7 +146,7 @@ def main():
     e=Engine(os.environ.get("QUANT_STATE","data/state.json"))
     interval=float(os.environ.get("QUANT_TEST_BAR_SECONDS","5"))
     if not math.isfinite(interval) or interval<1:raise SystemExit("invalid test bar interval")
-    server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token))
+    server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token,os.environ.get('QUANT_MT5_SNAPSHOT')))
     threading.Thread(target=e.loop,args=(interval,),daemon=True).start()
     print("Paper-only service; synthetic accelerated bars, no broker orders",flush=True);server.serve_forever()
 if __name__=="__main__":main()
