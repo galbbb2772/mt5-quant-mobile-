@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from contextlib import nullcontext
 from global_risk import Gate
+from demo_status import read_status
 from mt5_snapshot import read_snapshot
 from rules_v2 import validate_v2, step as rule_step
 from feed import baseline, advance
@@ -123,7 +124,10 @@ class Engine:
             self.persist()
     def tick(self):
         with (self.gate.lock if self.gate else nullcontext()), self.lock:
-            if self.gate and self.gate.s["halted"]:return
+            if self.gate and self.gate.s["halted"]:
+                if self.s["running"]:
+                    self.s["running"]=False;self.s["pending"]=None;self.persist()
+                return
             if not self.s["running"]:return
             if self.s["mode"]=="mt5_paper":
                 advance(self,self.snapshot());return
@@ -149,6 +153,7 @@ def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path
         state["slot"]=slot
         state["api_version"]="1.0-rc1"
         state["global_risk"]=gate.state() if gate else None
+        state["demo_runner"]=read_status(Path(demo_path).parent/"demo_runner.json" if demo_path else None)
         state["demo_journal_configured"]=bool(demo_path)
         state["demo_orders"]=demo_view(demo_path)
         state["ea_enabled"]=ea_store is not None
@@ -208,6 +213,7 @@ def main():
     interval=float(os.environ.get("QUANT_TEST_BAR_SECONDS","5"))
     if not math.isfinite(interval) or interval<1:raise SystemExit("invalid test bar interval")
     server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token,snapshot_path,engines,Store(os.environ["QUANT_EA_STAGING"]) if os.environ.get("QUANT_EA_STAGING") else None,os.environ.get("QUANT_DEMO_JOURNAL"),gate))
+    threading.Thread(target=gate.heartbeat,daemon=True).start()
     for instance in engines.values():threading.Thread(target=instance.loop,args=(interval,),daemon=True).start()
     print("Paper-only service; independent sessions; synthetic or delayed MT5 bar model; no broker orders",flush=True);server.serve_forever()
 if __name__=="__main__":main()

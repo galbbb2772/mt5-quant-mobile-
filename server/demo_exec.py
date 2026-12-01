@@ -16,7 +16,7 @@ def number(x):
     x=float(x)
     if not math.isfinite(x):raise ValueError("non-finite value")
     return x
-def build(mt,login,server,symbol,side,sl_points,request_id,position_ticket=None,now=None):
+def build(mt,login,server,symbol,side,sl_points,request_id,position_ticket=None,now=None,target_r=0):
     guard(mt,login,server)
     if not ID.fullmatch(request_id) or not re.fullmatch(r"[A-Za-z0-9_.#-]{1,32}",symbol):raise ValueError("invalid id/symbol")
     if side not in ("buy","sell"):raise ValueError("invalid side")
@@ -44,6 +44,11 @@ def build(mt,login,server,symbol,side,sl_points,request_id,position_ticket=None,
         sl=round((bid-sl_points*point) if side=="buy" else (ask+sl_points*point),int(i.digits))
         if sl<=0 or (bid-sl if side=="buy" else sl-ask)/point+1e-6<int(i.trade_stops_level):raise ValueError("invalid stop")
         r["sl"]=sl
+        if target_r:
+            if not 0<number(target_r)<=20:raise ValueError("invalid target R")
+            target=round(entry+(entry-sl)*target_r,int(i.digits))
+            if target<=0 or (target-ask if side=="buy" else bid-target)/point+1e-6<int(i.trade_stops_level):raise ValueError("invalid target")
+            r["tp"]=target
     else:
         matching=[p for p in positions if int(p.ticket)==position_ticket and int(p.magic)==MAGIC and str(p.comment).startswith("QM")]
         if len(positions)!=1 or len(matching)!=1:raise ValueError("owned position not uniquely identified")
@@ -52,9 +57,11 @@ def build(mt,login,server,symbol,side,sl_points,request_id,position_ticket=None,
         r.update(position=position_ticket,volume=float(p.volume))
     guard(mt,login,server)
     return r
-def submit(mt,j,login,server,symbol,side,sl_points,id,approve=False,position_ticket=None,now=None,gate_path=None):
-    if approve and gate_path is not None:require_local(gate_path)
-    r=build(mt,login,server,symbol,side,sl_points,id,position_ticket,now)
+def submit(mt,j,login,server,symbol,side,sl_points,id,approve=False,position_ticket=None,now=None,gate_path=None,target_r=0,gate_epoch=None):
+    if approve and gate_path is not None:
+        if gate_epoch is not None and require_local(gate_path)!=gate_epoch:raise ValueError("gate changed; rearm required")
+        require_local(gate_path)
+    r=build(mt,login,server,symbol,side,sl_points,id,position_ticket,now,target_r)
     check=mt.order_check(r)
     if check is None or int(check.retcode)!=0:raise ValueError("broker order_check failed")
     if not approve:return dict(status="checked_not_sent",symbol=symbol,volume=r["volume"],side=side)
@@ -63,7 +70,9 @@ def submit(mt,j,login,server,symbol,side,sl_points,id,approve=False,position_tic
     try:
         # Last check after durable reservation. Cannot make account check and order_send atomic.
         guard(mt,login,server)
-        if gate_path is not None:require_local(gate_path)
+        if gate_path is not None:
+            current=require_local(gate_path)
+            if gate_epoch is not None and current!=gate_epoch:raise ValueError("gate changed; rearm required")
         result=mt.order_send(r)
         if result is None:raise RuntimeError("no broker response")
         j.update(id,"reported",retcode=int(result.retcode),order=int(result.order),deal=int(result.deal))

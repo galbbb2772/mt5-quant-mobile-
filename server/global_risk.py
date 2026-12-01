@@ -7,11 +7,18 @@ class Gate:
         self.s=dict(halted=True,reason="startup: explicit unlock required",updated=time.time())
         self.write()
     def write(self):
+        self.s["heartbeat"]=time.time()
         self.path.parent.mkdir(parents=True,exist_ok=True)
         temp=self.path.with_name(self.path.name+".tmp")
         with temp.open("w",encoding="utf-8") as f:
             json.dump(self.s,f,allow_nan=False);f.flush();os.fsync(f.fileno())
         os.replace(temp,self.path)
+    def heartbeat(self):
+        while True:
+            time.sleep(2)
+            with self.lock:
+                try:self.write()
+                except Exception:self.s["halted"]=True;self.s["reason"]="risk heartbeat persistence failed"
     def state(self):
         with self.lock:return dict(self.s)
     def require(self):
@@ -42,5 +49,6 @@ def require_local(path):
     if not path:raise ValueError("global gate path required")
     try:
         d=json.loads(Path(path).read_text(encoding="utf-8"))
-        if d.get("halted") is not False:raise ValueError("halted")
+        if d.get("halted") is not False or not -2<=time.time()-float(d["heartbeat"])<=10:raise ValueError("halted or stale")
+        return d["updated"]
     except Exception:raise ValueError("global stop locked or unavailable; DEMO send blocked")
