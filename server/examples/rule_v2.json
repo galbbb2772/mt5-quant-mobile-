@@ -1,0 +1,25 @@
+{
+  "schema": 2,
+  "name": "示例：相对波幅趋势（非研究策略）",
+  "symbol": "XAUUSD",
+  "timeframe": "M5",
+  "units": 1,
+  "direction": "both",
+  "entry": {
+    "streak": 2,
+    "range_lookback": 5,
+    "min_body_ratio": 0.5,
+    "breakout_lookback": 0
+  },
+  "exit": {
+    "reverse_bars": 1,
+    "stop_range_mult": 1,
+    "target_r": 2,
+    "max_bars": 12
+  },
+  "risk": {
+    "cooldown_bars": 1,
+    "max_session_loss": 10,
+    "cost_per_unit": 0.02
+  }
+}

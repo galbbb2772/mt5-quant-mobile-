@@ -4,11 +4,13 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from mt5_snapshot import read_snapshot
+from rules_v2 import validate_v2, step as rule_step
 
 DEFAULT = dict(name="示例：连续K线（非正式策略）", symbol="XAUUSD", timeframe="M5", entry_bars=2, exit_bars=1, units=1)
 PERIODS={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}
 def utc(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def validate(p):
+    if isinstance(p,dict) and 'schema' in p:return validate_v2(p)
     if not isinstance(p,dict) or set(p)!=set(DEFAULT): raise ValueError("invalid strategy fields")
     if not isinstance(p["name"],str) or not 0<len(p["name"].strip())<=80: raise ValueError("invalid name")
     if not isinstance(p["symbol"],str) or not re.fullmatch(r"[A-Za-z0-9_.#-]{1,32}",p["symbol"]): raise ValueError("invalid symbol")
@@ -25,9 +27,10 @@ class Engine:
         if self.path.exists():
             self.s=json.loads(self.path.read_text(encoding="utf-8"));validate(self.s["strategy"])
             if self.s["mode"]!="synthetic": raise ValueError("unsupported saved mode")
-        self.s["running"]=False
+        self.s["running"]=False;self.s["pending"]=None
         self.event("Server started paused; no broker connection")
         self.persist()
+    def now(self):return utc()
     def event(self,m):
         self.s["events"].insert(0,dict(time=utc(),message=m));self.s["events"]=self.s["events"][:100]
     def persist(self):
@@ -44,16 +47,17 @@ class Engine:
                     if set(p)!={"strategy","mode"}: raise ValueError("invalid deployment fields")
                     if self.s["running"] or self.s["position"] is not None: raise ValueError("pause and flatten before deployment")
                     if p.get("mode")!="synthetic": raise ValueError("MT5 real quote adapter not installed; choose synthetic")
-                    strategy=validate(p.get("strategy")); self.s.update(strategy=strategy,mode="synthetic",running=False,position=None,realized=0.,trades=[],bars=[],price=None,last_error=None,session=self.s["session"]+1)
+                    strategy=validate(p.get("strategy")); self.s.update(strategy=strategy,mode="synthetic",running=False,position=None,realized=0.,trades=[],bars=[],price=None,last_error=None,session=self.s["session"]+1,pending=None,cooldown=0,risk_locked=False)
                     self.event("Synthetic strategy deployed; previous session replaced")
                 elif op=="start":
                     if p: raise ValueError("unexpected payload")
+                    if self.s.get("risk_locked"):raise ValueError("session loss limit reached; redeploy required")
                     if self.s["position"] is not None: raise ValueError("flatten before restarting; no stale position resume")
                     if not self.s["running"]: self.s["bars"]=[];self.event("Paper simulation started")
                     self.s["running"]=True;self.s["last_error"]=None
                 elif op=="pause":
                     if p: raise ValueError("unexpected payload")
-                    self.s["running"]=False;self.event("Paused; simulated position frozen")
+                    self.s["running"]=False;self.s["pending"]=None;self.event("Paused; simulated position frozen")
                 elif op=="flatten":
                     if p: raise ValueError("unexpected payload")
                     if self.s["running"]: raise ValueError("pause first")
@@ -65,9 +69,12 @@ class Engine:
                 self.s=old;raise
             return self.state()
     def close(self,price,reason):
-        pos=self.s["position"];pnl=round((price-pos["price"])*pos["side"]*pos["units"],6)
-        self.s["trades"].append(dict(time=utc(),entry=pos["price"],exit=price,side=pos["side"],units=pos["units"],pnl=pnl,reason=reason))
+        pos=self.s["position"];cost=self.s["strategy"].get("risk",{}).get("cost_per_unit",0)*pos["units"]
+        pnl=round((price-pos["price"])*pos["side"]*pos["units"]-cost,6)
+        self.s["trades"].append(dict(time=utc(),entry=pos["price"],exit=price,side=pos["side"],units=pos["units"],pnl=pnl,cost=cost,reason=reason))
         self.s["realized"]=round(self.s["realized"]+pnl,6);self.s["position"]=None
+        if self.s["strategy"].get("schema")==2 and self.s["realized"]<=-self.s["strategy"]["risk"]["max_session_loss"]:
+            self.s["risk_locked"]=True;self.s["running"]=False;self.s["pending"]=None
         if len(self.s["trades"])>=1000:
             self.s["running"]=False;self.event("Session trade limit reached; paused")
     def bar(self,o,h,l,c):
@@ -76,6 +83,8 @@ class Engine:
             if not all(math.isfinite(x) for x in (o,h,l,c)) or not l<=min(o,c)<=max(o,c)<=h:raise ValueError("invalid OHLC")
             p=self.s["strategy"];pos=self.s["position"];bars=self.s["bars"]
             bars.append(dict(o=o,h=h,l=l,c=c));self.s["bars"]=bars[-100:];self.s["price"]=c
+            if p.get("schema")==2:
+                rule_step(self,o,h,l,c);self.persist();return
             def streak(n,side):
                 return len(bars)>=n and all((b["c"]-b["o"])*side>0 for b in bars[-n:])
             if pos is not None:
