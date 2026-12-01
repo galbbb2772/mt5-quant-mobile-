@@ -1,0 +1,8 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY engine.py .
+RUN mkdir /data && chown 10001:10001 /data
+USER 10001:10001
+ENV QUANT_BIND=0.0.0.0 QUANT_STATE=/data/state.json PYTHONDONTWRITEBYTECODE=1
+EXPOSE 8765
+CMD ["python","-u","engine.py"]

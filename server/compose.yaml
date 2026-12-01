@@ -1,0 +1,24 @@
+services:
+  engine:
+    build: .
+    restart: unless-stopped
+    environment:
+      QUANT_TOKEN: ${QUANT_TOKEN:?set QUANT_TOKEN}
+    volumes:
+      - state:/data
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      QUANT_DOMAIN: ${QUANT_DOMAIN:?set QUANT_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  state:
+  caddy_data:
+  caddy_config:
