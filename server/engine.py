@@ -3,6 +3,8 @@ import copy, hmac, json, math, os, random, re, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from contextlib import nullcontext
+from global_risk import Gate
 from mt5_snapshot import read_snapshot
 from rules_v2 import validate_v2, step as rule_step
 from feed import baseline, advance
@@ -27,8 +29,8 @@ def validate(p):
     if type(u) not in (int,float) or not math.isfinite(u) or not 0<u<=100: raise ValueError("invalid units")
     return copy.deepcopy(p)
 class Engine:
-    def __init__(self,path,snapshot_path=None,feed_dir=None):
-        self.path=Path(path); self.snapshot_path=snapshot_path; self.feed_dir=feed_dir; self.lock=threading.RLock(); self.random=random.Random()
+    def __init__(self,path,snapshot_path=None,feed_dir=None,gate=None):
+        self.path=Path(path); self.snapshot_path=snapshot_path; self.feed_dir=feed_dir; self.gate=gate; self.lock=threading.RLock(); self.random=random.Random()
         self.s=dict(strategy=copy.deepcopy(DEFAULT),mode="synthetic",running=False,position=None,realized=0.0,trades=[],events=[],updated=utc(),last_error=None,price=None,bars=[],session=1)
         if self.path.exists():
             self.s=json.loads(self.path.read_text(encoding="utf-8"));validate(self.s["strategy"])
@@ -47,7 +49,8 @@ class Engine:
         with self.lock:
             return copy.deepcopy(self.s)
     def action(self,op,p):
-        with self.lock:
+        with (self.gate.lock if self.gate else nullcontext()), self.lock:
+            if self.gate and op in ("start","deploy"):self.gate.require()
             old=copy.deepcopy(self.s)
             try:
                 if op=="deploy":
@@ -119,7 +122,8 @@ class Engine:
             else:self.s["running"]=False
             self.persist()
     def tick(self):
-        with self.lock:
+        with (self.gate.lock if self.gate else nullcontext()), self.lock:
+            if self.gate and self.gate.s["halted"]:return
             if not self.s["running"]:return
             if self.s["mode"]=="mt5_paper":
                 advance(self,self.snapshot());return
@@ -137,12 +141,14 @@ class Engine:
                     self.s["running"]=False;self.s["pending"]=None;self.s["last_error"]=str(e)[:160] if isinstance(e,ValueError) else type(e).__name__;self.event("Engine error: paused")
                     try:self.persist()
                     except Exception:pass
-def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path=None):
+def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path=None,gate=None):
     engines=engines or {"default":engine}
     def combined(state,slot):
         state["mt5"]=resolve(engines[slot].feed_dir,snapshot_path or engines[slot].snapshot_path,state['strategy'])
         state['feeds']=inventory(engines[slot].feed_dir)
         state["slot"]=slot
+        state["api_version"]="1.0-rc1"
+        state["global_risk"]=gate.state() if gate else None
         state["demo_journal_configured"]=bool(demo_path)
         state["demo_orders"]=demo_view(demo_path)
         state["ea_enabled"]=ea_store is not None
@@ -150,7 +156,7 @@ def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path
         state["sessions"]=[dict(slot=k,name=v["strategy"]["name"],symbol=v["strategy"]["symbol"],timeframe=v["strategy"]["timeframe"],mode=v["mode"],running=v["running"],has_position=v["position"] is not None,risk_locked=v.get("risk_locked",False)) for k,e in engines.items() for v in [e.state()]]
         return state
     def route(path):
-        m=re.fullmatch(r"/api/(?:(?:sessions/([a-z0-9]+)/))?(state|deploy|start|pause|flatten|ea_upload)",path)
+        m=re.fullmatch(r"/api/(?:(?:sessions/([a-z0-9]+)/))?(state|deploy|start|pause|flatten|ea_upload|global_halt|global_unlock)",path)
         if not m or (m.group(1) or "default") not in engines:return None,None
         return m.group(1) or "default",m.group(2)
     class Handler(BaseHTTPRequestHandler):
@@ -162,7 +168,7 @@ def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path
             value=self.headers.get("Authorization","")
             return hmac.compare_digest(value.encode("utf-8"),("Bearer "+token).encode("utf-8"))
         def do_GET(self):
-            if self.path=="/healthz":return self.reply(200,{"status":"ok","mode":"paper-only"})
+            if self.path=="/healthz":return self.reply(200,{"status":"ok","mode":"paper-only","api_version":"1.0-rc1"})
             if not self.auth():return self.reply(401,{"error":"unauthorized"})
             slot,op=route(self.path)
             if op!="state":return self.reply(404,{"error":"not found"})
@@ -170,14 +176,19 @@ def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path
         def do_POST(self):
             if not self.auth():return self.reply(401,{"error":"unauthorized"})
             slot,op=route(self.path)
-            if op not in ("deploy","start","pause","flatten","ea_upload"):return self.reply(404,{"error":"not found"})
+            if op not in ("deploy","start","pause","flatten","ea_upload","global_halt","global_unlock"):return self.reply(404,{"error":"not found"})
             try:
                 if self.headers.get("Transfer-Encoding"):raise ValueError("unsupported transfer encoding")
                 n=int(self.headers.get("Content-Length","-1"))
                 if not 0<n<=(MAX_BODY if op=="ea_upload" else 16384):raise ValueError("invalid request length")
                 p=json.loads(self.rfile.read(n))
                 if not isinstance(p,dict):raise ValueError("object required")
-                if op=="ea_upload":
+                if op in ("global_halt","global_unlock"):
+                    if gate is None or p:raise ValueError("global gate unavailable or invalid payload")
+                    if op=="global_halt":gate.halt(engines)
+                    else:gate.unlock(engines)
+                    result=engines[slot].state()
+                elif op=="ea_upload":
                     if ea_store is None:raise ValueError("EA staging disabled on this server")
                     ea_store.upload(p);result=engines[slot].state()
                 else:result=engines[slot].action(op,p)
@@ -191,11 +202,12 @@ def main():
     token=os.environ.get("QUANT_TOKEN","")
     if len(token)<32 or not re.fullmatch(r"[A-Za-z0-9_-]+",token):raise SystemExit("QUANT_TOKEN must be 32+ URL-safe characters")
     state_path=os.environ.get("QUANT_STATE","data/state.json");snapshot_path=os.environ.get("QUANT_MT5_SNAPSHOT");feed_dir=os.environ.get("QUANT_MT5_FEED_DIR")
-    engines={slot:Engine(session_path(state_path,slot),snapshot_path,feed_dir) for slot in SLOTS}
+    gate=Gate(os.environ.get("QUANT_GLOBAL_GATE",str(Path(state_path).parent/"global_risk.json")))
+    engines={slot:Engine(session_path(state_path,slot),snapshot_path,feed_dir,gate) for slot in SLOTS}
     e=engines["default"]
     interval=float(os.environ.get("QUANT_TEST_BAR_SECONDS","5"))
     if not math.isfinite(interval) or interval<1:raise SystemExit("invalid test bar interval")
-    server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token,snapshot_path,engines,Store(os.environ["QUANT_EA_STAGING"]) if os.environ.get("QUANT_EA_STAGING") else None,os.environ.get("QUANT_DEMO_JOURNAL")))
+    server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token,snapshot_path,engines,Store(os.environ["QUANT_EA_STAGING"]) if os.environ.get("QUANT_EA_STAGING") else None,os.environ.get("QUANT_DEMO_JOURNAL"),gate))
     for instance in engines.values():threading.Thread(target=instance.loop,args=(interval,),daemon=True).start()
     print("Paper-only service; independent sessions; synthetic or delayed MT5 bar model; no broker orders",flush=True);server.serve_forever()
 if __name__=="__main__":main()

@@ -14,9 +14,14 @@ $terminal = Read-Host "Optional exact terminal64.exe path (Enter for auto-detect
 if (!$subscriptions -or !$broker) {throw "Invalid configuration"}
 & $python -c 'import sys; from subscriptions import parse_list; parse_list(sys.argv[1])' $subscriptions
 if ($LASTEXITCODE -ne 0) {throw "Invalid subscriptions"}
+$preflightArgs=@("preflight.py","--subscriptions",$subscriptions)
+if ($terminal) {$preflightArgs+=@("--terminal",$terminal)}
+& $python @preflightArgs
+if ($LASTEXITCODE -ne 0) {throw "Preflight failed"}
 New-Item -ItemType Directory -Force data | Out-Null
 $env:QUANT_MT5_FEED_DIR = Join-Path $PSScriptRoot "data\feeds"
 $env:QUANT_STATE = Join-Path $PSScriptRoot "data\state.json"
+$env:QUANT_GLOBAL_GATE = Join-Path $PSScriptRoot "data\global_risk.json"
 $env:QUANT_EA_STAGING = Join-Path $PSScriptRoot "data\ea_staging"
 $env:QUANT_DEMO_JOURNAL = Join-Path $PSScriptRoot "data\demo_orders.sqlite"
 $env:QUANT_BIND="127.0.0.1"

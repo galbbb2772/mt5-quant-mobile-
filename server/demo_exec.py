@@ -4,6 +4,7 @@ Use a dedicated Windows demo terminal, never a live or shared terminal.
 import argparse,datetime,math,os,re,time
 from pathlib import Path
 from demo_journal import Journal,ID
+from global_risk import require_local
 MAGIC=73105213
 def guard(mt,login,server):
     a=mt.account_info();t=mt.terminal_info()
@@ -51,7 +52,8 @@ def build(mt,login,server,symbol,side,sl_points,request_id,position_ticket=None,
         r.update(position=position_ticket,volume=float(p.volume))
     guard(mt,login,server)
     return r
-def submit(mt,j,login,server,symbol,side,sl_points,id,approve=False,position_ticket=None,now=None):
+def submit(mt,j,login,server,symbol,side,sl_points,id,approve=False,position_ticket=None,now=None,gate_path=None):
+    if approve and gate_path is not None:require_local(gate_path)
     r=build(mt,login,server,symbol,side,sl_points,id,position_ticket,now)
     check=mt.order_check(r)
     if check is None or int(check.retcode)!=0:raise ValueError("broker order_check failed")
@@ -61,6 +63,7 @@ def submit(mt,j,login,server,symbol,side,sl_points,id,approve=False,position_tic
     try:
         # Last check after durable reservation. Cannot make account check and order_send atomic.
         guard(mt,login,server)
+        if gate_path is not None:require_local(gate_path)
         result=mt.order_send(r)
         if result is None:raise RuntimeError("no broker response")
         j.update(id,"reported",retcode=int(result.retcode),order=int(result.order),deal=int(result.deal))
@@ -96,7 +99,7 @@ def reconcile(mt,j,id,login,server):
 def main():
     p=argparse.ArgumentParser(description="Local DEMO smoke-test only")
     p.add_argument("--terminal",required=True);p.add_argument("--login",type=int,required=True);p.add_argument("--server",required=True)
-    p.add_argument("--journal",default="data/demo_orders.sqlite")
+    p.add_argument("--journal",default="data/demo_orders.sqlite");p.add_argument("--gate",default="data/global_risk.json")
     sub=p.add_subparsers(dest="action",required=True)
     for op in ("open","close"):
         x=sub.add_parser(op);x.add_argument("--id",required=True);x.add_argument("--symbol",required=True);x.add_argument("--side",choices=("buy","sell"),required=True);x.add_argument("--approve-demo-send",action="store_true")
@@ -112,7 +115,7 @@ def main():
     try:
         j=Journal(a.journal)
         if a.action=="reconcile":result=reconcile(mt,j,a.id,a.login,a.server)
-        else:result=submit(mt,j,a.login,a.server,a.symbol,a.side,getattr(a,"sl_points",0),a.id,a.approve_demo_send,getattr(a,"position",None))
+        else:result=submit(mt,j,a.login,a.server,a.symbol,a.side,getattr(a,"sl_points",0),a.id,a.approve_demo_send,getattr(a,"position",None),gate_path=a.gate)
         print({k:v for k,v in result.items() if k not in ("login","server")})
     finally:mt.shutdown()
 if __name__=="__main__":main()
