@@ -1,0 +1,35 @@
+name: Official Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle --no-daemon :app:assembleDebug
+      - name: Verify APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/MT5-Quant-Mobile-0.4.2.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/*.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging dist/*.apk
+          sha256sum dist/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MT5-Quant-Mobile-0.4.2
+          path: dist/*.apk
+          if-no-files-found: error
