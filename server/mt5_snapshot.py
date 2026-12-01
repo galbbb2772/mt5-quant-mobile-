@@ -18,6 +18,7 @@ def read_snapshot(path,now=None):
         # Only return the known whitelist, never account login/name/password.
         account={k:a[k] for k in ("server","kind","currency","balance","equity","margin","free_margin","profit")}
         quote={k:q[k] for k in ("symbol","timeframe","bid","ask","point","spread_points","tick_time","digits","volume_min","volume_step","volume_max")}
+        if "tick_time_msc" in q:quote["tick_time_msc"]=q["tick_time_msc"]
         quote["tick_age_seconds"]=max(0,round(now-int(quote["tick_time"])))
         bars=[{k:r[k] for k in ("time","open","high","low","close","tick_volume")} for r in b]
         obj=dict(connected=True,source="mt5_readonly",captured_at=captured,age_seconds=max(0,round(age)),account=account,quote=quote,bars=bars)

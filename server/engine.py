@@ -7,6 +7,7 @@ from mt5_snapshot import read_snapshot
 from rules_v2 import validate_v2, step as rule_step
 from feed import baseline, advance
 from sessions import SLOTS, session_path
+import quote_model
 
 DEFAULT = dict(name="示例：连续K线（非正式策略）", symbol="XAUUSD", timeframe="M5", entry_bars=2, exit_bars=1, units=1)
 PERIODS={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}
@@ -28,7 +29,7 @@ class Engine:
         self.s=dict(strategy=copy.deepcopy(DEFAULT),mode="synthetic",running=False,position=None,realized=0.0,trades=[],events=[],updated=utc(),last_error=None,price=None,bars=[],session=1)
         if self.path.exists():
             self.s=json.loads(self.path.read_text(encoding="utf-8"));validate(self.s["strategy"])
-            if self.s["mode"] not in ("synthetic","mt5_paper"): raise ValueError("unsupported saved mode")
+            if self.s["mode"] not in ("synthetic","mt5_paper","mt5_quote"): raise ValueError("unsupported saved mode")
         self.s["running"]=False;self.s["pending"]=None
         self.event("Server started paused; no broker connection")
         self.persist()
@@ -46,12 +47,14 @@ class Engine:
             old=copy.deepcopy(self.s)
             try:
                 if op=="deploy":
-                    if set(p)!={"strategy","mode"}: raise ValueError("invalid deployment fields")
+                    if set(p) not in ({"strategy","mode"},{"strategy","mode","execution"}): raise ValueError("invalid deployment fields")
                     if self.s["running"] or self.s["position"] is not None: raise ValueError("pause and flatten before deployment")
                     mode=p.get("mode");strategy=validate(p.get("strategy"))
-                    if mode not in ("synthetic","mt5_paper"):raise ValueError("unsupported paper mode")
-                    if mode=="mt5_paper" and (not self.snapshot_path or strategy.get("schema")!=2):raise ValueError("MT5 bar model requires configured bridge and V2 strategy")
-                    self.s.update(strategy=strategy,mode=mode,running=False,position=None,realized=0.,trades=[],bars=[],price=None,last_error=None,session=self.s["session"]+1,pending=None,cooldown=0,risk_locked=False,last_bar_time=None)
+                    if mode not in ("synthetic","mt5_paper","mt5_quote"):raise ValueError("unsupported paper mode")
+                    if mode in ("mt5_paper","mt5_quote") and (not self.snapshot_path or strategy.get("schema")!=2):raise ValueError("MT5 paper mode requires configured bridge and V2 strategy")
+                    if mode!="mt5_quote" and "execution" in p:raise ValueError("execution settings only for quote mode")
+                    execution=quote_model.validate_execution(p.get("execution",quote_model.DEFAULT_EXEC))
+                    self.s.update(strategy=strategy,mode=mode,running=False,position=None,realized=0.,trades=[],bars=[],price=None,last_error=None,session=self.s["session"]+1,pending=None,cooldown=0,risk_locked=False,last_bar_time=None,last_quote=None,execution=execution)
                     self.event("Paper strategy deployed; previous session replaced")
                 elif op=="start":
                     if p: raise ValueError("unexpected payload")
@@ -60,6 +63,7 @@ class Engine:
                     if self.s["position"] is not None: raise ValueError("flatten before restarting; no stale position resume")
                     self.s["bars"]=[];self.s["pending"]=None
                     if self.s["mode"]=="mt5_paper":baseline(self,read_snapshot(self.snapshot_path))
+                    elif self.s["mode"]=="mt5_quote":quote_model.start(self,read_snapshot(self.snapshot_path))
                     self.event("Paper simulation started")
                     self.s["running"]=True;self.s["last_error"]=None
                 elif op=="pause":
@@ -68,7 +72,9 @@ class Engine:
                 elif op=="flatten":
                     if p: raise ValueError("unexpected payload")
                     if self.s["running"]: raise ValueError("pause first")
-                    if self.s["position"] is not None: self.close(self.s["price"],"manual_flatten")
+                    if self.s["position"] is not None:
+                        if self.s["mode"]=="mt5_quote":quote_model.flatten(self,read_snapshot(self.snapshot_path))
+                        else:self.close(self.s["price"],"manual_flatten")
                     self.event("Paper flatten confirmed")
                 else: raise ValueError("unknown action")
                 self.persist()
@@ -113,12 +119,14 @@ class Engine:
             if not self.s["running"]:return
             if self.s["mode"]=="mt5_paper":
                 advance(self,read_snapshot(self.snapshot_path));return
+            if self.s["mode"]=="mt5_quote":
+                quote_model.advance(self,read_snapshot(self.snapshot_path));return
             o=self.s["price"] if self.s["price"] is not None else 100.
             c=max(.01,o+self.random.gauss(0,.4));h=max(o,c)+self.random.random()*.15;l=max(.001,min(o,c)-self.random.random()*.15)
             self.bar(o,h,l,c)
     def loop(self,interval):
         while True:
-            time.sleep(interval)
+            time.sleep(1 if self.s["mode"]=="mt5_quote" else interval)
             try:self.tick()
             except Exception as e:
                 with self.lock:

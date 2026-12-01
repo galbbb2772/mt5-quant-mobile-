@@ -16,8 +16,8 @@ jobs:
           python-version: '3.12'
       - run: cd server && python -m unittest -v
       - run: docker build -t quant-paper-test server
-      - run: zip -r MT5-Quant-Paper-Server-0.9.zip server -x '*/__pycache__/*'
+      - run: zip -r MT5-Quant-Paper-Server-0.10.zip server -x '*/__pycache__/*'
       - uses: actions/upload-artifact@v4
         with:
-          name: MT5-Quant-Paper-Server-0.9
-          path: MT5-Quant-Paper-Server-0.9.zip
+          name: MT5-Quant-Paper-Server-0.10
+          path: MT5-Quant-Paper-Server-0.10.zip

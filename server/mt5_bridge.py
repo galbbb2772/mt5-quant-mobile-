@@ -32,7 +32,7 @@ def collect(mt5,symbol,timeframe,expected_server,count=100,now=None):
     if any(x["time"]>=y["time"] for x,y in zip(bars,bars[1:])):raise RuntimeError("duplicate bar timestamp")
     account2=mt5.account_info()
     if account2 is None or account2.login!=account.login or account2.server!=account.server:raise RuntimeError("account changed during read")
-    return dict(schema=1,connected=True,captured_at=now,source="mt5_readonly",account=dict(server=account.server,kind={0:"demo",1:"contest",2:"real"}.get(int(account.trade_mode),"unknown"),currency=account.currency,balance=finite(account.balance),equity=finite(account.equity),margin=finite(account.margin),free_margin=finite(account.margin_free),profit=finite(account.profit)),quote=dict(symbol=symbol,timeframe=timeframe,bid=bid,ask=ask,point=point,spread_points=round((ask-bid)/point,3),tick_time=stamp,tick_age_seconds=max(0,round(now-stamp)),digits=int(info.digits),volume_min=finite(info.volume_min),volume_step=finite(info.volume_step),volume_max=finite(info.volume_max)),bars=bars)
+    return dict(schema=1,connected=True,captured_at=now,source="mt5_readonly",account=dict(server=account.server,kind={0:"demo",1:"contest",2:"real"}.get(int(account.trade_mode),"unknown"),currency=account.currency,balance=finite(account.balance),equity=finite(account.equity),margin=finite(account.margin),free_margin=finite(account.margin_free),profit=finite(account.profit)),quote=dict(symbol=symbol,timeframe=timeframe,bid=bid,ask=ask,point=point,spread_points=round((ask-bid)/point,3),tick_time=stamp,tick_time_msc=int(getattr(tick,'time_msc',stamp*1000)),tick_age_seconds=max(0,round(now-stamp)),digits=int(info.digits),volume_min=finite(info.volume_min),volume_step=finite(info.volume_step),volume_max=finite(info.volume_max)),bars=bars)
 
 def publish(path,obj):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
@@ -59,7 +59,7 @@ def main():
                 publish(path,dict(schema=1,source="mt5_readonly",connected=False,captured_at=time.time(),error=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__))
                 print("MT5 read unavailable; see terminal connection or symbol",flush=True)
             finally:mt5.shutdown()
-            time.sleep(5)
+            time.sleep(1)
     finally:
         publish(path,dict(schema=1,source="mt5_readonly",connected=False,captured_at=time.time(),error="bridge stopped"))
 if __name__=="__main__":main()
