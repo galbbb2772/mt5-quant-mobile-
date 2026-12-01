@@ -1,13 +1,17 @@
 """Durable demo execution intent journal. No secrets or account login in phone view."""
 import sqlite3,json,time,re
 from pathlib import Path
+from contextlib import contextmanager,closing
 ID=re.compile(r"[a-f0-9]{16}")
 class Journal:
     def __init__(self,path):
         self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
         with self.db() as c:c.execute("CREATE TABLE IF NOT EXISTS intents (id TEXT PRIMARY KEY, status TEXT NOT NULL, data TEXT NOT NULL, updated REAL NOT NULL)")
+    @contextmanager
     def db(self):
-        c=sqlite3.connect(self.path,timeout=5);c.execute("PRAGMA synchronous=FULL");return c
+        with closing(sqlite3.connect(self.path,timeout=5)) as c:
+            c.execute("PRAGMA synchronous=FULL")
+            with c:yield c
     def reserve(self,id,data):
         if not ID.fullmatch(id):raise ValueError("invalid request id")
         with self.db() as c:
@@ -29,7 +33,7 @@ class Journal:
 def view(path):
     if not path or not Path(path).is_file():return []
     try:
-        with sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True,timeout=1) as c:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True,timeout=1)) as c:
             rows=c.execute("SELECT id,status,data,updated FROM intents ORDER BY updated DESC LIMIT 30").fetchall()
         result=[]
         for id,status,raw,updated in rows:

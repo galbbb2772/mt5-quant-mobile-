@@ -86,8 +86,9 @@ def main():
     path=data/"demo_runner.json"
     def status(s,m=""):
         publish(path,dict(status=s,message=m,symbol=strategy["symbol"],timeframe=strategy["timeframe"],updated=time.time()))
-    import MetaTrader5 as mt
+    mt=None
     try:
+        import MetaTrader5 as mt
         if not mt.initialize(str(terminal),login=a.login,server=a.server,timeout=10000):raise RuntimeError("initialize failed")
         r=Runner(mt,Journal(data/"demo_orders.sqlite"),a.login,a.server,strategy,data/"global_risk.json",a.approve_demo_run)
         status("armed_demo" if a.approve_demo_run else "check_only")
@@ -99,5 +100,6 @@ def main():
     except BaseException as exc:
         status("stopped",str(exc)[:150]);raise
     finally:
-        mt.shutdown();lock.unlink(missing_ok=True)
+        if mt is not None:mt.shutdown()
+        lock.unlink(missing_ok=True)
 if __name__=="__main__":main()
