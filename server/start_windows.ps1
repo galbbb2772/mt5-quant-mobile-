@@ -17,6 +17,7 @@ if ($LASTEXITCODE -ne 0) {throw "Invalid subscriptions"}
 New-Item -ItemType Directory -Force data | Out-Null
 $env:QUANT_MT5_FEED_DIR = Join-Path $PSScriptRoot "data\feeds"
 $env:QUANT_STATE = Join-Path $PSScriptRoot "data\state.json"
+$env:QUANT_EA_STAGING = Join-Path $PSScriptRoot "data\ea_staging"
 $env:QUANT_BIND="127.0.0.1"
 $env:QUANT_PORT="8765"
 $tokenPath=Join-Path $PSScriptRoot "data\token.txt"

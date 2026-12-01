@@ -9,6 +9,7 @@ from feed import baseline, advance
 from sessions import SLOTS, session_path
 import quote_model
 from subscriptions import resolve, inventory
+from ea_store import Store, MAX_BODY
 
 DEFAULT = dict(name="示例：连续K线（非正式策略）", symbol="XAUUSD", timeframe="M5", entry_bars=2, exit_bars=1, units=1)
 PERIODS={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}
@@ -135,16 +136,18 @@ class Engine:
                     self.s["running"]=False;self.s["pending"]=None;self.s["last_error"]=str(e)[:160] if isinstance(e,ValueError) else type(e).__name__;self.event("Engine error: paused")
                     try:self.persist()
                     except Exception:pass
-def handler(engine,token,snapshot_path=None,engines=None):
+def handler(engine,token,snapshot_path=None,engines=None,ea_store=None):
     engines=engines or {"default":engine}
     def combined(state,slot):
         state["mt5"]=resolve(engines[slot].feed_dir,snapshot_path or engines[slot].snapshot_path,state['strategy'])
         state['feeds']=inventory(engines[slot].feed_dir)
         state["slot"]=slot
+        state["ea_enabled"]=ea_store is not None
+        state["ea_packages"]=ea_store.list() if ea_store else []
         state["sessions"]=[dict(slot=k,name=v["strategy"]["name"],symbol=v["strategy"]["symbol"],timeframe=v["strategy"]["timeframe"],mode=v["mode"],running=v["running"],has_position=v["position"] is not None,risk_locked=v.get("risk_locked",False)) for k,e in engines.items() for v in [e.state()]]
         return state
     def route(path):
-        m=re.fullmatch(r"/api/(?:(?:sessions/([a-z0-9]+)/))?(state|deploy|start|pause|flatten)",path)
+        m=re.fullmatch(r"/api/(?:(?:sessions/([a-z0-9]+)/))?(state|deploy|start|pause|flatten|ea_upload)",path)
         if not m or (m.group(1) or "default") not in engines:return None,None
         return m.group(1) or "default",m.group(2)
     class Handler(BaseHTTPRequestHandler):
@@ -164,14 +167,17 @@ def handler(engine,token,snapshot_path=None,engines=None):
         def do_POST(self):
             if not self.auth():return self.reply(401,{"error":"unauthorized"})
             slot,op=route(self.path)
-            if op not in ("deploy","start","pause","flatten"):return self.reply(404,{"error":"not found"})
+            if op not in ("deploy","start","pause","flatten","ea_upload"):return self.reply(404,{"error":"not found"})
             try:
                 if self.headers.get("Transfer-Encoding"):raise ValueError("unsupported transfer encoding")
                 n=int(self.headers.get("Content-Length","-1"))
-                if not 0<n<=16384:raise ValueError("invalid request length")
+                if not 0<n<=(MAX_BODY if op=="ea_upload" else 16384):raise ValueError("invalid request length")
                 p=json.loads(self.rfile.read(n))
                 if not isinstance(p,dict):raise ValueError("object required")
-                result=engines[slot].action(op,p)
+                if op=="ea_upload":
+                    if ea_store is None:raise ValueError("EA staging disabled on this server")
+                    ea_store.upload(p);result=engines[slot].state()
+                else:result=engines[slot].action(op,p)
             except (ValueError,TypeError,OverflowError) as e:return self.reply(400,{"error":str(e)})
             except Exception:return self.reply(503,{"error":"operation unavailable"})
             return self.reply(200,combined(result,slot))
@@ -186,7 +192,7 @@ def main():
     e=engines["default"]
     interval=float(os.environ.get("QUANT_TEST_BAR_SECONDS","5"))
     if not math.isfinite(interval) or interval<1:raise SystemExit("invalid test bar interval")
-    server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token,snapshot_path,engines))
+    server=ThreadingHTTPServer((os.environ.get("QUANT_BIND","127.0.0.1"),int(os.environ.get("QUANT_PORT","8765"))),handler(e,token,snapshot_path,engines,Store(os.environ["QUANT_EA_STAGING"]) if os.environ.get("QUANT_EA_STAGING") else None))
     for instance in engines.values():threading.Thread(target=instance.loop,args=(interval,),daemon=True).start()
     print("Paper-only service; independent sessions; synthetic or delayed MT5 bar model; no broker orders",flush=True);server.serve_forever()
 if __name__=="__main__":main()
