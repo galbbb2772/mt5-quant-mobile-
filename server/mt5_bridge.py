@@ -1,6 +1,7 @@
 """Windows MT5 read-only snapshot bridge. Never sends or modifies orders."""
 import argparse, json, math, os, re, time
 from pathlib import Path
+from subscriptions import parse_list,feed_path
 
 PERIODS=("M1","M5","M15","H1","H4")
 def finite(value):
@@ -40,26 +41,55 @@ def publish(path,obj):
 
 def main():
     p=argparse.ArgumentParser(description="MT5 read-only bridge")
-    p.add_argument("--symbol",required=True);p.add_argument("--timeframe",choices=PERIODS,default="M5")
+    p.add_argument("--symbol");p.add_argument("--subscriptions",help="Comma-separated exact SYMBOL:M5 pairs");p.add_argument("--feed-dir",default="data/feeds");p.add_argument("--timeframe",choices=PERIODS,default="M5")
     p.add_argument("--server",required=True,help="Exact server name displayed in terminal")
     p.add_argument("--terminal",default="",help="Optional exact terminal64.exe path")
     p.add_argument("--output",default="data/mt5_snapshot.json")
     args=p.parse_args()
+    if bool(args.symbol)==bool(args.subscriptions):p.error("choose --symbol or --subscriptions")
+    pairs=parse_list(args.subscriptions) if args.subscriptions else [(args.symbol,args.timeframe)]
     if os.name!="nt":raise SystemExit("Requires Windows MT5 terminal")
     import MetaTrader5 as mt5
-    path=Path(args.output)
+    if args.subscriptions:
+        directory=Path(args.feed_dir)
+        targets=[(sym,tf,feed_path(directory,sym,tf)) for sym,tf in pairs]
+        publish(directory/"subscriptions.json",[dict(symbol=s,timeframe=t) for s,t in pairs])
+    else:targets=[(args.symbol,args.timeframe,Path(args.output))]
+    def error(path,msg):
+        publish(path,dict(schema=1,source="mt5_readonly",connected=False,captured_at=time.time(),error=msg))
+    for _,_,path in targets:error(path,"bridge initializing")
     print("Read-only bridge: no broker orders. Close to stop.",flush=True)
+    expected_identity=None
+    initialized=False
     try:
         while True:
             try:
-                if not mt5.initialize(*([args.terminal] if args.terminal else []),timeout=10000):raise RuntimeError("initialize failed")
-                obj=collect(mt5,args.symbol,args.timeframe,args.server)
-                publish(path,obj)
+                if not initialized:
+                    initialized=mt5.initialize(*([args.terminal] if args.terminal else []),timeout=10000)
+                    if not initialized:raise RuntimeError("initialize failed")
+                account=mt5.account_info()
+                if account is None:raise RuntimeError("account unavailable")
+                identity=(account.login,account.server)
+                if expected_identity is None:
+                    if account.server.casefold()!=args.server.casefold():raise RuntimeError("unexpected broker server")
+                    expected_identity=identity
+                if identity!=expected_identity:raise RuntimeError("account changed; restart bridge explicitly")
+                for sym,tf,path in targets:
+                    try:
+                        before=mt5.account_info()
+                        if before is None or (before.login,before.server)!=expected_identity:raise RuntimeError("account changed")
+                        obj=collect(mt5,sym,tf,args.server)
+                        after=mt5.account_info()
+                        if after is None or (after.login,after.server)!=expected_identity:raise RuntimeError("account changed")
+                        publish(path,obj)
+                    except Exception as exc:
+                        error(path,str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)
+                # Feed-specific failures stay isolated; terminal-wide failure is handled above.
             except Exception as exc:
-                publish(path,dict(schema=1,source="mt5_readonly",connected=False,captured_at=time.time(),error=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__))
-                print("MT5 read unavailable; see terminal connection or symbol",flush=True)
-            finally:mt5.shutdown()
+                for _,_,path in targets:error(path,str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)
+                mt5.shutdown();initialized=False
             time.sleep(1)
     finally:
-        publish(path,dict(schema=1,source="mt5_readonly",connected=False,captured_at=time.time(),error="bridge stopped"))
+        mt5.shutdown()
+        for _,_,path in targets:error(path,"bridge stopped")
 if __name__=="__main__":main()

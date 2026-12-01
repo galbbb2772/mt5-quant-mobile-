@@ -8,6 +8,7 @@ from rules_v2 import validate_v2, step as rule_step
 from feed import baseline, advance
 from sessions import SLOTS, session_path
 import quote_model
+from subscriptions import resolve, inventory
 
 DEFAULT = dict(name="示例：连续K线（非正式策略）", symbol="XAUUSD", timeframe="M5", entry_bars=2, exit_bars=1, units=1)
 PERIODS={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}
@@ -24,8 +25,8 @@ def validate(p):
     if type(u) not in (int,float) or not math.isfinite(u) or not 0<u<=100: raise ValueError("invalid units")
     return copy.deepcopy(p)
 class Engine:
-    def __init__(self,path,snapshot_path=None):
-        self.path=Path(path); self.snapshot_path=snapshot_path; self.lock=threading.RLock(); self.random=random.Random()
+    def __init__(self,path,snapshot_path=None,feed_dir=None):
+        self.path=Path(path); self.snapshot_path=snapshot_path; self.feed_dir=feed_dir; self.lock=threading.RLock(); self.random=random.Random()
         self.s=dict(strategy=copy.deepcopy(DEFAULT),mode="synthetic",running=False,position=None,realized=0.0,trades=[],events=[],updated=utc(),last_error=None,price=None,bars=[],session=1)
         if self.path.exists():
             self.s=json.loads(self.path.read_text(encoding="utf-8"));validate(self.s["strategy"])
@@ -33,6 +34,7 @@ class Engine:
         self.s["running"]=False;self.s["pending"]=None
         self.event("Server started paused; no broker connection")
         self.persist()
+    def snapshot(self):return resolve(self.feed_dir,self.snapshot_path,self.s['strategy'])
     def now(self):return utc()
     def event(self,m):
         self.s["events"].insert(0,dict(time=utc(),message=m));self.s["events"]=self.s["events"][:100]
@@ -51,7 +53,7 @@ class Engine:
                     if self.s["running"] or self.s["position"] is not None: raise ValueError("pause and flatten before deployment")
                     mode=p.get("mode");strategy=validate(p.get("strategy"))
                     if mode not in ("synthetic","mt5_paper","mt5_quote"):raise ValueError("unsupported paper mode")
-                    if mode in ("mt5_paper","mt5_quote") and (not self.snapshot_path or strategy.get("schema")!=2):raise ValueError("MT5 paper mode requires configured bridge and V2 strategy")
+                    if mode in ("mt5_paper","mt5_quote") and (not (self.snapshot_path or self.feed_dir) or strategy.get("schema")!=2):raise ValueError("MT5 paper mode requires configured bridge and V2 strategy")
                     if mode!="mt5_quote" and "execution" in p:raise ValueError("execution settings only for quote mode")
                     execution=quote_model.validate_execution(p.get("execution",quote_model.DEFAULT_EXEC))
                     self.s.update(strategy=strategy,mode=mode,running=False,position=None,realized=0.,trades=[],bars=[],price=None,last_error=None,session=self.s["session"]+1,pending=None,cooldown=0,risk_locked=False,last_bar_time=None,last_quote=None,execution=execution)
@@ -62,8 +64,8 @@ class Engine:
                     if self.s.get("risk_locked") or len(self.s["trades"])>=1000:raise ValueError("session limit reached; redeploy required")
                     if self.s["position"] is not None: raise ValueError("flatten before restarting; no stale position resume")
                     self.s["bars"]=[];self.s["pending"]=None
-                    if self.s["mode"]=="mt5_paper":baseline(self,read_snapshot(self.snapshot_path))
-                    elif self.s["mode"]=="mt5_quote":quote_model.start(self,read_snapshot(self.snapshot_path))
+                    if self.s["mode"]=="mt5_paper":baseline(self,self.snapshot())
+                    elif self.s["mode"]=="mt5_quote":quote_model.start(self,self.snapshot())
                     self.event("Paper simulation started")
                     self.s["running"]=True;self.s["last_error"]=None
                 elif op=="pause":
@@ -73,7 +75,7 @@ class Engine:
                     if p: raise ValueError("unexpected payload")
                     if self.s["running"]: raise ValueError("pause first")
                     if self.s["position"] is not None:
-                        if self.s["mode"]=="mt5_quote":quote_model.flatten(self,read_snapshot(self.snapshot_path))
+                        if self.s["mode"]=="mt5_quote":quote_model.flatten(self,self.snapshot())
                         else:self.close(self.s["price"],"manual_flatten")
                     self.event("Paper flatten confirmed")
                 else: raise ValueError("unknown action")
@@ -118,9 +120,9 @@ class Engine:
         with self.lock:
             if not self.s["running"]:return
             if self.s["mode"]=="mt5_paper":
-                advance(self,read_snapshot(self.snapshot_path));return
+                advance(self,self.snapshot());return
             if self.s["mode"]=="mt5_quote":
-                quote_model.advance(self,read_snapshot(self.snapshot_path));return
+                quote_model.advance(self,self.snapshot());return
             o=self.s["price"] if self.s["price"] is not None else 100.
             c=max(.01,o+self.random.gauss(0,.4));h=max(o,c)+self.random.random()*.15;l=max(.001,min(o,c)-self.random.random()*.15)
             self.bar(o,h,l,c)
@@ -136,7 +138,8 @@ class Engine:
 def handler(engine,token,snapshot_path=None,engines=None):
     engines=engines or {"default":engine}
     def combined(state,slot):
-        state["mt5"]=read_snapshot(snapshot_path)
+        state["mt5"]=resolve(engines[slot].feed_dir,snapshot_path or engines[slot].snapshot_path,state['strategy'])
+        state['feeds']=inventory(engines[slot].feed_dir)
         state["slot"]=slot
         state["sessions"]=[dict(slot=k,name=v["strategy"]["name"],symbol=v["strategy"]["symbol"],timeframe=v["strategy"]["timeframe"],mode=v["mode"],running=v["running"],has_position=v["position"] is not None,risk_locked=v.get("risk_locked",False)) for k,e in engines.items() for v in [e.state()]]
         return state
@@ -178,8 +181,8 @@ def handler(engine,token,snapshot_path=None,engines=None):
 def main():
     token=os.environ.get("QUANT_TOKEN","")
     if len(token)<32 or not re.fullmatch(r"[A-Za-z0-9_-]+",token):raise SystemExit("QUANT_TOKEN must be 32+ URL-safe characters")
-    state_path=os.environ.get("QUANT_STATE","data/state.json");snapshot_path=os.environ.get("QUANT_MT5_SNAPSHOT")
-    engines={slot:Engine(session_path(state_path,slot),snapshot_path) for slot in SLOTS}
+    state_path=os.environ.get("QUANT_STATE","data/state.json");snapshot_path=os.environ.get("QUANT_MT5_SNAPSHOT");feed_dir=os.environ.get("QUANT_MT5_FEED_DIR")
+    engines={slot:Engine(session_path(state_path,slot),snapshot_path,feed_dir) for slot in SLOTS}
     e=engines["default"]
     interval=float(os.environ.get("QUANT_TEST_BAR_SECONDS","5"))
     if not math.isfinite(interval) or interval<1:raise SystemExit("invalid test bar interval")
