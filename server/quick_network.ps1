@@ -1,4 +1,4 @@
-# V1.1 installer. Run as the same Windows user that will use MT5.
+﻿# V1.1 installer. Run as the same Windows user that will use MT5.
 param([switch]$NoDownloads)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -26,7 +26,7 @@ if (!(Test-Path (Join-Path $data 'token.txt'))) {throw 'Run INSTALL.cmd first'}
 $local=Invoke-RestMethod -Uri 'http://127.0.0.1:8765/healthz' -TimeoutSec 5
 if ($local.api_version -ne '1.0-rc1') {throw 'Local service not running'}
 $SkipNetwork=$false
-Step '[4/5] Private HTTPS (Tailscale)'
+Step '[4/5] 私有安全连接（Tailscale）'
 $address=''
 if (!$SkipNetwork) {
   $ts=Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
@@ -37,7 +37,7 @@ if (!$SkipNetwork) {
     if ($p.ExitCode -notin 0,3010) {throw "Tailscale installation failed ($($p.ExitCode))"}
     if (!(Test-Path $ts)) {throw "Tailscale not installed; restart if requested and rerun network setup"}
   }
-  Write-Host 'Sign into your own Tailscale account if prompted. Enable MagicDNS and HTTPS certificates if prompted.'
+  Write-Host '请按提示登录自己的 Tailscale 账号，并允许 MagicDNS 和 HTTPS 证书。'
   Native $ts @('up','--unattended')
   $status=(& $ts status --json | ConvertFrom-Json)
   if ($LASTEXITCODE -ne 0 -or $status.BackendState -ne 'Running' -or !$status.Self.DNSName) {throw 'Tailscale login not complete'}
@@ -61,10 +61,10 @@ if (!$SkipNetwork) {
   $remote=Invoke-RestMethod -Uri ($address+'/healthz') -TimeoutSec 20
   if ($remote.api_version -ne '1.0-rc1') {throw 'Private HTTPS health check failed'}
 }
-Step '[5/5] Phone connection'
+Step '[5/5] 手机连接资料'
 Write-Host "Installed: $dest"
-Write-Host "Endpoint: $address"
-Write-Host "Token: $((Get-Content (Join-Path $data 'token.txt') -Raw).Trim())"
-Write-Host 'Keep Windows signed in; disconnect RDP without signing out. Logon starts tasks, not pre-logon boot. Do not share token.'
+Write-Host "手机 HTTPS 地址: $address"
+Write-Host "手机访问密钥: $((Get-Content (Join-Path $data 'token.txt') -Raw).Trim())"
+Write-Host '保持 Windows 用户登录，远程桌面只断开不注销。重启后需要重新登录。不要分享密钥。'
 Write-Host 'Phone: install Tailscale and sign in to same private network, then use existing Quant Mobile app HTTPS settings.'
 Write-Host 'Paper only; unlock manually after checking positions and feed. MT5 connection not proven by API health check.'

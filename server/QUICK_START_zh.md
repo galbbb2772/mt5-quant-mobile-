@@ -5,3 +5,5 @@
 4. 自动安装 Tailscale，要求本人登录私有网络，按提示启用 MagicDNS/HTTPS。使用 Serve 私有 HTTPS 8443，不使用 Funnel、不开放8765、不买域名。若网络步骤失败，保留已运行的本地服务，单独双击安装目录 NETWORK.cmd 重试。已有不明 Serve/Funnel 配置不会被覆盖。只在自己的私有 tailnet 内使用；禁止把密钥发给任何人。首次安装需可访问 python.org、PyPI、Tailscale，下载403仍可能需要服务商处理。
 5. 手机安装 Tailscale，登录相同账号并连接（Android 其他 VPN 可能需暂时关闭）。在已有 V1.0 RC1 APP 设置输入安装器最后显示的 HTTPS 地址和 token。先合成行情测试，再 MT5 纸面模式。实际券商 DEMO 仅原有本地授权单轮验收，REAL 账户不发送订单，外部 EA 不受全局停止控制。
 6. 测试范围：Python 单元测试和 Windows PowerShell 解析检查；没有用户 VPS 实际安装、Tailscale 登录、MT5 403 下载成功或实盘验证。默认保留原 API 版本 1.0-rc1，不需要重装 APK。
+
+旧版手动部署目录的 data 不会自动迁入新目录；如已有重要数据，先停止旧服务，在备份后由管理员迁移。首次使用的全新 VPS 无需迁移。安装包不要在公网共享 token；如手机已有其他 VPN，Android 同时运行的 VPN 数量有限，需实际测试。官方安装器或依赖下载失败时可联系服务商，不建议绕过网络限制或关闭安全工具。

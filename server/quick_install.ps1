@@ -1,4 +1,4 @@
-# V1.1 installer. Run as the same Windows user that will use MT5.
+﻿# V1.1 installer. Run as the same Windows user that will use MT5.
 param([switch]$SkipNetwork,[switch]$NoDownloads)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -42,13 +42,15 @@ $data=Join-Path $dest 'data'
 New-Item -ItemType Directory -Force $data | Out-Null
 $cache=Join-Path $dest 'installers'
 New-Item -ItemType Directory -Force $cache | Out-Null
-Step '[1/5] Python and dependencies'
+Step '[1/5] 安装 Python 和依赖'
 $venv=Join-Path $dest '.venv\Scripts\python.exe'
 if (!(Test-Path $venv)) {
   $base=$null
   if (Get-Command py.exe -ErrorAction SilentlyContinue) {
-    $base= & py.exe -3.12 -c "import sys,struct; assert struct.calcsize('P')==8; print(sys.executable)" 2>$null
-    if ($LASTEXITCODE -ne 0) {$base=$null}
+    try {
+      $base= & py.exe -3.12 -c "import sys,struct; assert struct.calcsize('P')==8; print(sys.executable)" 2>$null
+      if ($LASTEXITCODE -ne 0) {$base=$null}
+    } catch {$base=$null}
   }
   if (!$base) {
     $base=Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
@@ -61,9 +63,10 @@ if (!(Test-Path $venv)) {
   }
   Native $base @('-m','venv','.venv')
 }
-Native $venv @('-c','import sys,struct; assert sys.version_info[:2]==(3,12) and struct.calcsize("P")==8')
+Native $venv @('-c',"import sys,struct; assert sys.version_info[:2]==(3,12) and struct.calcsize('P')==8")
 Native $venv @('-m','pip','install','--disable-pip-version-check','MetaTrader5')
-Step '[2/5] MT5 detection and connection'
+Step '[2/5] 检测 MT5 和账户连接'
+function FindTerminals {
 $terminals=@(Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object {$_.Path} | Where-Object {$_} | Select-Object -Unique)
 if ($terminals.Count -eq 0) {
   $roots=@($env:ProgramFiles,(Join-Path $env:LOCALAPPDATA 'Programs'))
@@ -73,14 +76,17 @@ if ($terminals.Count -eq 0) {
     }
   }
 }
+  $terminals | Select-Object -Unique
+}
+$terminals=@(FindTerminals)
 $terminal=''
 if ($terminals.Count -eq 1) {$terminal=$terminals[0]}
 elseif ($terminals.Count -gt 1) {
   $terminals | ForEach-Object {Write-Host $_}
-  $terminal=Read-Host 'Multiple MT5 terminals found. Enter the exact executable path (blank = synthetic only)'
+  $terminal=Read-Host '检测到多个 MT5，请输入准确的程序路径（直接回车仅合成行情）'
 } else {
-  Write-Host 'MT5 not found. Opening the signed official installer is optional.' -ForegroundColor Yellow
-  if ((Read-Host 'Try official MT5 installer? [y/N]') -eq 'y') {
+  Write-Host '未检测到 MT5，可尝试官方签名安装器。' -ForegroundColor Yellow
+  if ((Read-Host '尝试下载安装官方 MT5？输入 y 确认，回车跳过') -eq 'y') {
     try {
       $installer=Join-Path $cache 'mt5setup.exe'
       DownloadSigned 'https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe' $installer 'MetaQuotes'
@@ -88,7 +94,9 @@ elseif ($terminals.Count -gt 1) {
       Write-Host 'Open MT5 and sign in to your demo account. The online installer may still fail with 403.'
     } catch {Write-Warning "MT5 download/install not confirmed: $($_.Exception.Message). Use a provider-preinstalled terminal or official support."}
   }
-  $terminal=Read-Host 'Enter installed terminal64.exe path, or Enter to continue synthetic only'
+  $terminals=@(FindTerminals)
+  if ($terminals.Count -eq 1) {$terminal=$terminals[0]}
+  else {$terminal=Read-Host '请输入已安装的 terminal64.exe 路径，直接回车则仅测试合成行情'}
 }
 $subs='';$server=''
 if ($terminal) {
@@ -96,18 +104,25 @@ if ($terminal) {
   $raw=& $venv quick_service.py probe --terminal $terminal
   if ($LASTEXITCODE -eq 0) {$probe=$raw | ConvertFrom-Json}
   else {$probe=$null}
+  if (!$probe -or !$probe.connected) {
+    Write-Host '请在 MT5 中自行登录 DEMO 模拟账户，确认右下角连接正常。' -ForegroundColor Yellow
+    if ((Read-Host '登录后输入 y 重试，直接回车跳过') -eq 'y') {
+      $raw=& $venv quick_service.py probe --terminal $terminal
+      if ($LASTEXITCODE -eq 0) {$probe=$raw | ConvertFrom-Json}
+    }
+  }
   if ($probe -and $probe.connected) {
     Write-Host "Connected: $($probe.server) / $($probe.kind). Read-only feed, no broker orders."
     Write-Host "Visible instruments: $($probe.visible -join ', ')"
     $server=$probe.server
-    $subs=Read-Host "Exact symbol:timeframe pairs [suggested $($probe.suggested)]"
+    $subs=Read-Host "品种:周期组合（直接回车使用建议值 $($probe.suggested)）"
     if (!$subs) {$subs=$probe.suggested}
     if (!$subs) {throw "Choose at least one visible symbol with a timeframe"}
   } else {Write-Warning 'MT5 not connected. Continuing synthetic mode; rerun after login.';$terminal=''}
 }
 if ($subs) {Native $venv @('quick_service.py','configure','--subscriptions',$subs,'--server',$server,'--terminal',$terminal)}
 else {Native $venv @('quick_service.py','configure')}
-Step '[3/5] Install background tasks for this Windows user'
+Step '[3/5] 配置当前 Windows 用户的后台运行'
 $pythonw=Join-Path $dest '.venv\Scripts\pythonw.exe'
 $runner=Join-Path $dest 'quick_service.py'
 $trigger=New-ScheduledTaskTrigger -AtLogOn -User $who.Name
@@ -129,9 +144,9 @@ for ($i=0;$i -lt 25;$i++) {
   Start-Sleep -Seconds 1
 }
 if (!$ok) {throw "Local health check failed; inspect $data\engine.log"}
-Write-Host 'Local API healthy. Global stop remains locked.'
+Write-Host '本地服务检查通过，默认全局锁定。'
 if (!$SkipNetwork) {
   & (Join-Path $dest 'quick_network.ps1') -NoDownloads:$NoDownloads
 } else {
-  Write-Host "Local API ready. Run NETWORK.cmd later for private HTTPS."
+  Write-Host "本地服务已就绪，之后可运行 NETWORK.cmd 配置私有 HTTPS。"
 }

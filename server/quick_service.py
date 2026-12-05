@@ -49,6 +49,9 @@ def run(role):
         try:
             os.environ.update(env(data))
             if role=="engine":
+                if not cfg['subscriptions']:
+                    os.environ.pop('QUANT_MT5_FEED_DIR',None)
+                    os.environ.pop('QUANT_MT5_SNAPSHOT',None)
                 from engine import main
                 main()
             else:
