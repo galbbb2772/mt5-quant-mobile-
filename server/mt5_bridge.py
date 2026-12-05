@@ -2,6 +2,7 @@
 import argparse, json, math, os, re, time
 from pathlib import Path
 from subscriptions import parse_list,feed_path
+from account_routes import fingerprint
 
 PERIODS=("M1","M5","M15","H1","H4")
 def finite(value):
@@ -55,11 +56,13 @@ def main():
     p=argparse.ArgumentParser(description="MT5 read-only bridge")
     p.add_argument("--symbol");p.add_argument("--subscriptions",help="Comma-separated exact SYMBOL:M5 pairs");p.add_argument("--feed-dir",default="data/feeds");p.add_argument("--timeframe",choices=PERIODS,default="M5")
     p.add_argument("--server",required=True,help="Exact server name displayed in terminal")
+    p.add_argument("--expected-login",type=int,default=None,help="Local account pin; not a password")
     p.add_argument("--terminal",default="",help="Optional exact terminal64.exe path")
     p.add_argument("--output",default="data/mt5_snapshot.json")
     args=p.parse_args()
     if bool(args.symbol)==bool(args.subscriptions):p.error("choose --symbol or --subscriptions")
     pairs=parse_list(args.subscriptions) if args.subscriptions else [(args.symbol,args.timeframe)]
+    if args.expected_login is not None and args.expected_login<=0:p.error("invalid expected login")
     if os.name!="nt":raise SystemExit("Requires Windows MT5 terminal")
     import MetaTrader5 as mt5
     if args.subscriptions:
@@ -84,6 +87,7 @@ def main():
                 identity=(account.login,account.server)
                 if expected_identity is None:
                     if account.server.casefold()!=args.server.casefold():raise RuntimeError("unexpected broker server")
+                    if args.expected_login is not None and account.login!=args.expected_login:raise RuntimeError("unexpected account identity")
                     expected_identity=identity
                 if identity!=expected_identity:raise RuntimeError("account changed; restart bridge explicitly")
                 for sym,tf,path in targets:
@@ -93,6 +97,7 @@ def main():
                         obj=collect(mt5,sym,tf,args.server)
                         after=mt5.account_info()
                         if after is None or (after.login,after.server)!=expected_identity:raise RuntimeError("account changed")
+                        obj["account_identity"]=fingerprint(after.server,after.login)
                         publish(path,obj)
                     except Exception as exc:
                         error(path,str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__)

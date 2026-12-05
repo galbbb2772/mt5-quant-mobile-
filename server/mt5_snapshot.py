@@ -1,7 +1,7 @@
 """Read optional local MT5 snapshot; fail closed on missing/stale data."""
 import json, math, time
 from pathlib import Path
-def read_snapshot(path,now=None):
+def read_snapshot(path,now=None,expected_identity=None):
     if not path:return dict(connected=False,error="MT5 bridge not configured")
     now=time.time() if now is None else now
     try:
@@ -12,6 +12,7 @@ def read_snapshot(path,now=None):
         captured=float(d["captured_at"])
         age=now-captured
         if not math.isfinite(age) or age< -5 or age>20:return dict(connected=False,error="MT5 bridge snapshot stale")
+        if expected_identity is not None and d.get("account_identity")!=expected_identity:return dict(connected=False,error="MT5 account identity mismatch")
         if d.get("connected") is not True:return dict(connected=False,error=str(d.get("error","MT5 disconnected"))[:150])
         a,q,b=d["account"],d["quote"],d["bars"]
         if not isinstance(a,dict) or not isinstance(q,dict) or not isinstance(b,list) or not 1<=len(b)<=200:raise ValueError("structure")

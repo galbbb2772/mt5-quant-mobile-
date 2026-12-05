@@ -10,6 +10,7 @@ from mt5_snapshot import read_snapshot
 from rules_v2 import validate_v2, step as rule_step
 from feed import baseline, advance
 from sessions import SLOTS, session_path
+from account_routes import load_routes
 import quote_model
 from subscriptions import resolve, inventory
 from ea_store import Store, MAX_BODY
@@ -30,16 +31,20 @@ def validate(p):
     if type(u) not in (int,float) or not math.isfinite(u) or not 0<u<=100: raise ValueError("invalid units")
     return copy.deepcopy(p)
 class Engine:
-    def __init__(self,path,snapshot_path=None,feed_dir=None,gate=None):
-        self.path=Path(path); self.snapshot_path=snapshot_path; self.feed_dir=feed_dir; self.gate=gate; self.lock=threading.RLock(); self.random=random.Random()
+    def __init__(self,path,snapshot_path=None,feed_dir=None,gate=None,account_route=None):
+        self.path=Path(path); self.snapshot_path=snapshot_path; self.feed_dir=feed_dir; self.gate=gate; self.account_route=account_route; self.lock=threading.RLock(); self.random=random.Random()
         self.s=dict(strategy=copy.deepcopy(DEFAULT),mode="synthetic",running=False,position=None,realized=0.0,trades=[],events=[],updated=utc(),last_error=None,price=None,bars=[],session=1)
         if self.path.exists():
             self.s=json.loads(self.path.read_text(encoding="utf-8"));validate(self.s["strategy"])
             if self.s["mode"] not in ("synthetic","mt5_paper","mt5_quote"): raise ValueError("unsupported saved mode")
+        if account_route:
+            if self.s.get("account_route_identity",account_route["identity"])!=account_route["identity"]:raise ValueError("saved state account route mismatch")
+            self.s["account_route_identity"]=account_route["identity"]
+        elif "account_route_identity" in self.s:raise ValueError("isolated account state requires route config")
         self.s["running"]=False;self.s["pending"]=None
         self.event("Server started paused; no broker connection")
         self.persist()
-    def snapshot(self):return resolve(self.feed_dir,self.snapshot_path,self.s['strategy'])
+    def snapshot(self,strategy=None):return resolve(self.feed_dir,self.snapshot_path,strategy or self.s['strategy'],expected_identity=self.account_route['identity'] if self.account_route else None)
     def now(self):return utc()
     def event(self,m):
         self.s["events"].insert(0,dict(time=utc(),message=m));self.s["events"]=self.s["events"][:100]
@@ -152,8 +157,11 @@ class Engine:
 def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path=None,gate=None):
     engines=engines or {"default":engine}
     def combined(state,slot):
-        state["mt5"]=resolve(engines[slot].feed_dir,snapshot_path or engines[slot].snapshot_path,state['strategy'])
-        state['feeds']=inventory(engines[slot].feed_dir)
+        instance=engines[slot]
+        state["mt5"]=instance.snapshot(state['strategy']) if instance.account_route else resolve(instance.feed_dir,snapshot_path or instance.snapshot_path,state['strategy'])
+        state['feeds']=inventory(instance.feed_dir,expected_identity=instance.account_route['identity'] if instance.account_route else None)
+        state['account_route']=instance.account_route['label'] if instance.account_route else None
+        state.pop('account_route_identity',None)
         state["slot"]=slot
         state["api_version"]="1.0-rc1"
         state["global_risk"]=gate.state() if gate else None
@@ -212,7 +220,19 @@ def main():
     if len(token)<32 or not re.fullmatch(r"[A-Za-z0-9_-]+",token):raise SystemExit("QUANT_TOKEN must be 32+ URL-safe characters")
     state_path=os.environ.get("QUANT_STATE","data/state.json");snapshot_path=os.environ.get("QUANT_MT5_SNAPSHOT");feed_dir=os.environ.get("QUANT_MT5_FEED_DIR")
     gate=Gate(os.environ.get("QUANT_GLOBAL_GATE",str(Path(state_path).parent/"global_risk.json")))
-    engines={slot:Engine(session_path(state_path,slot),snapshot_path,feed_dir,gate) for slot in SLOTS}
+    route_path=os.environ.get("QUANT_ACCOUNT_ROUTES")
+    routes=load_routes(route_path) if route_path else None
+    if routes:
+        if snapshot_path:raise SystemExit("legacy snapshot incompatible with isolated account routes")
+        # Pilot uses separate state root. Refuse to reinterpret existing positions or records.
+        if any(session_path(state_path,slot).exists() for slot in SLOTS):
+            for slot in SLOTS:
+                p=session_path(state_path,slot)
+                if p.exists():
+                    saved=json.loads(p.read_text(encoding="utf-8"))
+                    if saved.get("account_route_identity")!=routes[slot]["identity"]:raise SystemExit("state belongs to a different route; use a fresh state root")
+        engines={slot:Engine(session_path(state_path,slot),None,routes[slot]["feed_dir"],gate,routes[slot]) for slot in SLOTS}
+    else:engines={slot:Engine(session_path(state_path,slot),snapshot_path,feed_dir,gate) for slot in SLOTS}
     e=engines["default"]
     interval=float(os.environ.get("QUANT_TEST_BAR_SECONDS","5"))
     if not math.isfinite(interval) or interval<1:raise SystemExit("invalid test bar interval")
