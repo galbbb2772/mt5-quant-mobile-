@@ -1,0 +1,137 @@
+# V1.1 installer. Run as the same Windows user that will use MT5.
+param([switch]$SkipNetwork,[switch]$NoDownloads)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+function Step($s) { Write-Host ""; Write-Host $s -ForegroundColor Cyan }
+function Native([string]$exe,[string[]]$arguments) {
+  & $exe @arguments
+  if ($LASTEXITCODE -ne 0) { throw "Command failed: $exe ($LASTEXITCODE)" }
+}
+function DownloadSigned([string]$url,[string]$file,[string]$publisher) {
+  if ($NoDownloads) {throw "Downloads disabled; install the official dependency first."}
+  $tmp=Join-Path (Split-Path $file -Parent) ("partial-"+[IO.Path]::GetFileName($file))
+  Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp -TimeoutSec 90
+    $sig=Get-AuthenticodeSignature -FilePath $tmp
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch $publisher) {throw "Invalid or unexpected installer signature"}
+    Move-Item $tmp $file -Force
+  } finally {Remove-Item $tmp -Force -ErrorAction SilentlyContinue}
+}
+$who=[Security.Principal.WindowsIdentity]::GetCurrent()
+$principal=New-Object Security.Principal.WindowsPrincipal($who)
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {throw "Right-click INSTALL.cmd and Run as administrator, using the same Windows account as MT5."}
+if (![Environment]::Is64BitOperatingSystem) {throw "64-bit Windows required"}
+$dest=Join-Path $env:LOCALAPPDATA 'QuantMobile\server'
+$taskPrefix='QuantMobile-Paper-'+$who.User.Value
+$engineTask=$taskPrefix+'-Engine'
+$bridgeTask=$taskPrefix+'-Bridge'
+$old=@(Get-ScheduledTask -TaskName $engineTask,$bridgeTask -ErrorAction SilentlyContinue)
+if ($old | Where-Object {$_.State -eq 'Running'}) {
+  throw "Existing QuantMobile tasks are running. Pause paper positions and use STOP.cmd in the installed directory before upgrading; then rerun."
+}
+if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) {throw "Port 8765 in use. Stop the old QuantMobile service first; do not kill unrelated processes."}
+New-Item -ItemType Directory -Force $dest | Out-Null
+if ((Resolve-Path $PSScriptRoot).Path -ne (Resolve-Path $dest).Path) {
+  Get-ChildItem $PSScriptRoot -File | Where-Object {$_.Extension -in '.py','.ps1','.cmd','.md','.windows'} | Copy-Item -Destination $dest -Force
+  Copy-Item (Join-Path $PSScriptRoot 'examples') -Destination $dest -Recurse -Force
+}
+Set-Location $dest
+$data=Join-Path $dest 'data'
+New-Item -ItemType Directory -Force $data | Out-Null
+$cache=Join-Path $dest 'installers'
+New-Item -ItemType Directory -Force $cache | Out-Null
+Step '[1/5] Python and dependencies'
+$venv=Join-Path $dest '.venv\Scripts\python.exe'
+if (!(Test-Path $venv)) {
+  $base=$null
+  if (Get-Command py.exe -ErrorAction SilentlyContinue) {
+    $base= & py.exe -3.12 -c "import sys,struct; assert struct.calcsize('P')==8; print(sys.executable)" 2>$null
+    if ($LASTEXITCODE -ne 0) {$base=$null}
+  }
+  if (!$base) {
+    $base=Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
+    if (!(Test-Path $base)) {
+      $installer=Join-Path $cache 'python-3.12.10-amd64.exe'
+      DownloadSigned 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' $installer 'Python Software Foundation'
+      $proc=Start-Process $installer -ArgumentList '/quiet InstallAllUsers=0 Include_pip=1 Include_launcher=1 PrependPath=0 Include_test=0' -Wait -PassThru
+      if ($proc.ExitCode -ne 0 -or !(Test-Path $base)) {throw "Python installation failed ($($proc.ExitCode))"}
+    }
+  }
+  Native $base @('-m','venv','.venv')
+}
+Native $venv @('-c','import sys,struct; assert sys.version_info[:2]==(3,12) and struct.calcsize("P")==8')
+Native $venv @('-m','pip','install','--disable-pip-version-check','MetaTrader5')
+Step '[2/5] MT5 detection and connection'
+$terminals=@(Get-Process terminal64 -ErrorAction SilentlyContinue | ForEach-Object {$_.Path} | Where-Object {$_} | Select-Object -Unique)
+if ($terminals.Count -eq 0) {
+  $roots=@($env:ProgramFiles,(Join-Path $env:LOCALAPPDATA 'Programs'))
+  foreach ($r in $roots) {
+    if (Test-Path $r) {
+      $terminals+=@(Get-ChildItem $r -Directory -ErrorAction SilentlyContinue | ForEach-Object {Join-Path $_.FullName 'terminal64.exe'} | Where-Object {Test-Path $_})
+    }
+  }
+}
+$terminal=''
+if ($terminals.Count -eq 1) {$terminal=$terminals[0]}
+elseif ($terminals.Count -gt 1) {
+  $terminals | ForEach-Object {Write-Host $_}
+  $terminal=Read-Host 'Multiple MT5 terminals found. Enter the exact executable path (blank = synthetic only)'
+} else {
+  Write-Host 'MT5 not found. Opening the signed official installer is optional.' -ForegroundColor Yellow
+  if ((Read-Host 'Try official MT5 installer? [y/N]') -eq 'y') {
+    try {
+      $installer=Join-Path $cache 'mt5setup.exe'
+      DownloadSigned 'https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe' $installer 'MetaQuotes'
+      Start-Process $installer -Wait
+      Write-Host 'Open MT5 and sign in to your demo account. The online installer may still fail with 403.'
+    } catch {Write-Warning "MT5 download/install not confirmed: $($_.Exception.Message). Use a provider-preinstalled terminal or official support."}
+  }
+  $terminal=Read-Host 'Enter installed terminal64.exe path, or Enter to continue synthetic only'
+}
+$subs='';$server=''
+if ($terminal) {
+  if (!(Test-Path $terminal -PathType Leaf) -or (Split-Path $terminal -Leaf) -notin 'terminal64.exe','terminal.exe') {throw "Invalid MT5 path"}
+  $raw=& $venv quick_service.py probe --terminal $terminal
+  if ($LASTEXITCODE -eq 0) {$probe=$raw | ConvertFrom-Json}
+  else {$probe=$null}
+  if ($probe -and $probe.connected) {
+    Write-Host "Connected: $($probe.server) / $($probe.kind). Read-only feed, no broker orders."
+    Write-Host "Visible instruments: $($probe.visible -join ', ')"
+    $server=$probe.server
+    $subs=Read-Host "Exact symbol:timeframe pairs [suggested $($probe.suggested)]"
+    if (!$subs) {$subs=$probe.suggested}
+    if (!$subs) {throw "Choose at least one visible symbol with a timeframe"}
+  } else {Write-Warning 'MT5 not connected. Continuing synthetic mode; rerun after login.';$terminal=''}
+}
+if ($subs) {Native $venv @('quick_service.py','configure','--subscriptions',$subs,'--server',$server,'--terminal',$terminal)}
+else {Native $venv @('quick_service.py','configure')}
+Step '[3/5] Install background tasks for this Windows user'
+$pythonw=Join-Path $dest '.venv\Scripts\pythonw.exe'
+$runner=Join-Path $dest 'quick_service.py'
+$trigger=New-ScheduledTaskTrigger -AtLogOn -User $who.Name
+$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$taskUser=New-ScheduledTaskPrincipal -UserId $who.Name -LogonType Interactive -RunLevel Limited
+foreach ($role in @('engine','bridge')) {
+  $name=if($role -eq 'engine'){$engineTask}else{$bridgeTask}
+  if ($role -eq 'bridge' -and !$subs) {
+    Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+    continue
+  }
+  $action=New-ScheduledTaskAction -Execute $pythonw -Argument ('"'+$runner+'" run '+$role) -WorkingDirectory $dest
+  Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $taskUser -Force | Out-Null
+  Start-ScheduledTask -TaskName $name
+}
+$ok=$false
+for ($i=0;$i -lt 25;$i++) {
+  try {$health=Invoke-RestMethod -Uri 'http://127.0.0.1:8765/healthz' -TimeoutSec 2;if ($health.api_version -eq '1.0-rc1') {$ok=$true;break}} catch {}
+  Start-Sleep -Seconds 1
+}
+if (!$ok) {throw "Local health check failed; inspect $data\engine.log"}
+Write-Host 'Local API healthy. Global stop remains locked.'
+if (!$SkipNetwork) {
+  & (Join-Path $dest 'quick_network.ps1') -NoDownloads:$NoDownloads
+} else {
+  Write-Host "Local API ready. Run NETWORK.cmd later for private HTTPS."
+}
