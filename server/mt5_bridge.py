@@ -31,9 +31,21 @@ def collect(mt5,symbol,timeframe,expected_server,count=100,now=None):
         bars.append(dict(time=int(r["time"]),open=o,high=h,low=l,close=c,tick_volume=int(r["tick_volume"])))
     bars.sort(key=lambda b:b["time"])
     if any(x["time"]>=y["time"] for x,y in zip(bars,bars[1:])):raise RuntimeError("duplicate bar timestamp")
+    # Optional chart-only current bar. Never append it to the execution feed.
+    forming=None
+    try:
+        current=mt5.copy_rates_from_pos(symbol,getattr(mt5,"TIMEFRAME_"+timeframe),0,1)
+        if current is not None and len(current)==1:
+            r=current[0]; t=int(r["time"])
+            o,h,l,c=(finite(r[k]) for k in ("open","high","low","close"))
+            period={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}[timeframe]
+            if bars[-1]["time"]<t<=stamp<t+period and 0<l<=min(o,c)<=max(o,c)<=h:
+                forming=dict(time=t,open=o,high=h,low=l,close=c,tick_volume=int(r["tick_volume"]))
+    except Exception:
+        pass
     account2=mt5.account_info()
     if account2 is None or account2.login!=account.login or account2.server!=account.server:raise RuntimeError("account changed during read")
-    return dict(schema=1,connected=True,captured_at=now,source="mt5_readonly",account=dict(server=account.server,kind={0:"demo",1:"contest",2:"real"}.get(int(account.trade_mode),"unknown"),currency=account.currency,balance=finite(account.balance),equity=finite(account.equity),margin=finite(account.margin),free_margin=finite(account.margin_free),profit=finite(account.profit)),quote=dict(symbol=symbol,timeframe=timeframe,bid=bid,ask=ask,point=point,spread_points=round((ask-bid)/point,3),tick_time=stamp,tick_time_msc=int(getattr(tick,'time_msc',stamp*1000)),tick_age_seconds=max(0,round(now-stamp)),digits=int(info.digits),volume_min=finite(info.volume_min),volume_step=finite(info.volume_step),volume_max=finite(info.volume_max)),bars=bars)
+    return dict(schema=1,connected=True,captured_at=now,source="mt5_readonly",account=dict(server=account.server,kind={0:"demo",1:"contest",2:"real"}.get(int(account.trade_mode),"unknown"),currency=account.currency,balance=finite(account.balance),equity=finite(account.equity),margin=finite(account.margin),free_margin=finite(account.margin_free),profit=finite(account.profit)),quote=dict(symbol=symbol,timeframe=timeframe,bid=bid,ask=ask,point=point,spread_points=round((ask-bid)/point,3),tick_time=stamp,tick_time_msc=int(getattr(tick,'time_msc',stamp*1000)),tick_age_seconds=max(0,round(now-stamp)),digits=int(info.digits),volume_min=finite(info.volume_min),volume_step=finite(info.volume_step),volume_max=finite(info.volume_max)),bars=bars,forming_bar=forming)
 
 def publish(path,obj):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)

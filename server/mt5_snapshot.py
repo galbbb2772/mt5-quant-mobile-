@@ -22,6 +22,17 @@ def read_snapshot(path,now=None):
         quote["tick_age_seconds"]=max(0,round(now-int(quote["tick_time"])))
         bars=[{k:r[k] for k in ("time","open","high","low","close","tick_volume")} for r in b]
         obj=dict(connected=True,source="mt5_readonly",captured_at=captured,age_seconds=max(0,round(age)),account=account,quote=quote,bars=bars)
+        # Validate optional display-only bar independently. Never contaminate closed bars.
+        try:
+            f=d.get("forming_bar")
+            if isinstance(f,dict):
+                t=f["time"];o,h,l,c=(f[k] for k in ("open","high","low","close"))
+                period={"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400}[quote["timeframe"]]
+                if type(t) is int and bars[-1]["time"]<t<=int(quote["tick_time"])<t+period and all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in (o,h,l,c)) and l<=min(o,c)<=max(o,c)<=h:
+                    obj["forming_bar"]={k:f[k] for k in ("time","open","high","low","close","tick_volume")}
+                    json.dumps(obj["forming_bar"],allow_nan=False)
+        except Exception:
+            obj.pop("forming_bar",None)
         json.dumps(obj,allow_nan=False)
         return obj
     except Exception:return dict(connected=False,error="MT5 snapshot unavailable")
