@@ -53,13 +53,13 @@ jobs:
       - name: Verify APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/MT5-Quant-Mobile-1.0.0-rc1.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/MT5-Quant-Mobile-1.0.2.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/*.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging dist/*.apk
           sha256sum dist/*.apk
           echo "Source commit: $GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
-          name: MT5-Quant-Mobile-1.0.0-rc1
+          name: MT5-Quant-Mobile-1.0.2
           path: dist/*.apk
           if-no-files-found: error
