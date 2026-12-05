@@ -45,7 +45,12 @@ def advance(engine,snap,now=None):
     if q["time_msc"]<prev["time_msc"]:raise ValueError("out-of-order tick; paused")
     last=s["last_bar_time"];latest=rows[-1][0]
     if latest!=last and (latest!=last+period or not any(t==last for t,_ in rows)):raise ValueError("MT5 bar gap; paused without replay")
-    if q["time_msc"]==prev["time_msc"]:return False
+    if q["time_msc"]==prev["time_msc"]:
+        # A fresh collection of an unchanged tick is not a missing collection.
+        # Do not trigger trades or write a full state file for duplicate quotes.
+        if q["bid"]!=prev["bid"] or q["ask"]!=prev["ask"]:raise ValueError("inconsistent duplicate quote")
+        s["last_quote"]=q
+        return False
     s["last_quote"]=q;s["price"]=(q["bid"]+q["ask"])/2
     newbar=latest!=last
     if newbar:

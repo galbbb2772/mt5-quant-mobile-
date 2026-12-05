@@ -49,6 +49,10 @@ class Engine:
     def state(self):
         with self.lock:
             return copy.deepcopy(self.s)
+    def summary(self,slot):
+        with self.lock:
+            v=self.s;p=v['strategy']
+            return dict(slot=slot,name=p['name'],symbol=p['symbol'],timeframe=p['timeframe'],mode=v['mode'],running=v['running'],has_position=v['position'] is not None,risk_locked=v.get('risk_locked',False))
     def action(self,op,p):
         with (self.gate.lock if self.gate else nullcontext()), self.lock:
             if self.gate and op in ("start","deploy"):self.gate.require()
@@ -158,7 +162,7 @@ def handler(engine,token,snapshot_path=None,engines=None,ea_store=None,demo_path
         state["demo_orders"]=demo_view(demo_path)
         state["ea_enabled"]=ea_store is not None
         state["ea_packages"]=ea_store.list() if ea_store else []
-        state["sessions"]=[dict(slot=k,name=v["strategy"]["name"],symbol=v["strategy"]["symbol"],timeframe=v["strategy"]["timeframe"],mode=v["mode"],running=v["running"],has_position=v["position"] is not None,risk_locked=v.get("risk_locked",False)) for k,e in engines.items() for v in [e.state()]]
+        state["sessions"]=[e.summary(k) for k,e in engines.items()]
         return state
     def route(path):
         m=re.fullmatch(r"/api/(?:(?:sessions/([a-z0-9]+)/))?(state|deploy|start|pause|flatten|ea_upload|global_halt|global_unlock)",path)

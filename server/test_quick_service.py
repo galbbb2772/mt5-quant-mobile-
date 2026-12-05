@@ -18,3 +18,17 @@ class QuickTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);(p/"token.txt").write_text("bad")
             with self.assertRaises(ValueError):save_config(p,dict(subscriptions="",server="",terminal=""))
+    def test_failed_config_preserves_previous(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);save_config(p,dict(subscriptions='',server='',terminal=''))
+            before=(p/'quick_config.json').read_bytes();(p/'token.txt').write_text('invalid')
+            with self.assertRaises(ValueError):save_config(p,dict(subscriptions='EURUSD:M5',server='Demo',terminal=''))
+            self.assertEqual(before,(p/'quick_config.json').read_bytes())
+    def test_diagnostic_no_secrets(self):
+        from quick_service import diagnostic
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);save_config(p,dict(subscriptions='',server='',terminal=''))
+            with patch('quick_service.local_api',return_value=dict(global_risk={'halted':True},strategy={'name':'PRIVATE'},sessions=[dict(slot='default',name='PRIVATE',running=False)],mt5={'account':{'balance':123456}},feeds=[])):
+                s=json.dumps(diagnostic(p))
+            self.assertNotIn('PRIVATE',s);self.assertNotIn('123456',s);self.assertNotIn((p/'token.txt').read_text(),s)

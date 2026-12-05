@@ -33,7 +33,7 @@ if (!$SkipNetwork) {
   if (!(Test-Path $ts)) {
     $msi=Join-Path $cache 'tailscale-amd64.msi'
     DownloadSigned 'https://pkgs.tailscale.com/stable/tailscale-setup-1.106.4-amd64.msi' $msi 'Tailscale'
-    $p=Start-Process msiexec.exe -ArgumentList ('/i "'+$msi+'" /qn /norestart') -Wait -PassThru
+    $p=Start-Process msiexec.exe -ArgumentList ('/i "'+$msi+'" /qn /norestart TS_WINUI=0') -Wait -PassThru
     if ($p.ExitCode -notin 0,3010) {throw "Tailscale installation failed ($($p.ExitCode))"}
     if (!(Test-Path $ts)) {throw "Tailscale not installed; restart if requested and rerun network setup"}
   }
@@ -48,7 +48,7 @@ if (!$SkipNetwork) {
   $existing=($cfgText -join '')
   if ($existing -and $existing.Trim() -notin '{}','null') {
     $serve=$existing | ConvertFrom-Json
-    $site=$serve.Web.PSObject.Properties[$dns+':8443']
+    $site=if ($serve.Web) {$serve.Web.PSObject.Properties[$dns+':8443']} else {$null}
     $proxy=if ($site) {$site.Value.Handlers.PSObject.Properties['/']} else {$null}
     $funnel=$false
     if ($serve.AllowFunnel) {foreach ($v in $serve.AllowFunnel.PSObject.Properties) {if ($v.Value -eq $true) {$funnel=$true}}}
@@ -60,6 +60,10 @@ if (!$SkipNetwork) {
   $address='https://'+$dns+':8443'
   $remote=Invoke-RestMethod -Uri ($address+'/healthz') -TimeoutSec 20
   if ($remote.api_version -ne '1.0-rc1') {throw 'Private HTTPS health check failed'}
+  $secret=(Get-Content (Join-Path $data 'token.txt') -Raw).Trim()
+  $verified=Invoke-RestMethod -Uri ($address+'/api/state') -Headers @{Authorization=('Bearer '+$secret)} -TimeoutSec 20
+  if ($verified.api_version -ne '1.0-rc1' -or $verified.slot -ne 'default') {throw 'Private API authentication check failed'}
+  Set-Content -Encoding ascii (Join-Path $data 'endpoint.txt') $address
 }
 Step '[5/5] 手机连接资料'
 Write-Host "Installed: $dest"
